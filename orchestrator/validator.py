@@ -40,6 +40,23 @@ def load_schema(schema_file: Path) -> dict:
 # DATA VALIDATION
 # ==========================================
 
+_VALIDATOR_CACHE: dict[tuple[str, int, int], Draft202012Validator] = {}
+
+
+def _get_validator(schema_file: Path) -> Draft202012Validator:
+    """Return a cached compiled validator keyed by file path, mtime, and size."""
+    resolved = schema_file.resolve()
+    stat = resolved.stat()
+    key = (str(resolved), stat.st_mtime_ns, stat.st_size)
+    cached = _VALIDATOR_CACHE.get(key)
+    if cached is not None:
+        return cached
+    schema = load_schema(resolved)
+    validator = Draft202012Validator(schema)
+    _VALIDATOR_CACHE[key] = validator
+    return validator
+
+
 def validate_data(data: dict, schema_file: Path) -> tuple[bool, list[str]]:
     """
     Validate a Python dictionary against a JSON Schema.
@@ -50,8 +67,11 @@ def validate_data(data: dict, schema_file: Path) -> tuple[bool, list[str]]:
     """
 
     try:
-        schema = load_schema(schema_file)
-        validator = Draft202012Validator(schema)
+        if not schema_file.exists():
+            raise FileNotFoundError(
+                f"Schema file not found: {schema_file}"
+            )
+        validator = _get_validator(schema_file)
 
         errors = sorted(
             validator.iter_errors(data),

@@ -1,10 +1,10 @@
 # Personal AI Team
 
-Personal AI Team là bộ khung local để nối các AI CLI mà chính người dùng lựa chọn. Repo không bật sẵn Codex, Antigravity, Ollama hay route nào. Người dùng khai báo CLI trong YAML, đặt ID tùy ý, rồi chạy agent riêng lẻ hoặc phối hợp qua route.
+Personal AI Team là bộ khung local để điều phối các AI CLI mà chính người dùng lựa chọn. Repo không bật sẵn Codex, Antigravity, Ollama hay route nào. Người dùng khai báo CLI trong YAML, đặt ID tùy ý, rồi chạy agent riêng lẻ hoặc phối hợp qua route — kèm kiểm định toàn vẹn SHA-256 3 lớp, thống kê hiệu năng, demo cô lập không phụ thuộc API ngoài và Web Dashboard read-only thuần Python stdlib.
 
 ## Cài đặt
 
-Yêu cầu Python 3.10 trở lên và các CLI agent mà bạn tự chọn.
+Yêu cầu Python 3.10 trở lên.
 
 ```powershell
 python -m venv .venv
@@ -12,9 +12,40 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-## Thêm agent đầu tiên
+## Chạy nhanh không cần cài AI CLI ngoài
 
-Mở `config/agents.yaml` và khai báo ID, tên hiển thị cùng CLI. Ví dụ CLI giả định tên `my-ai-cli` nhận prompt qua tham số `--prompt`:
+Khởi chạy ngay Web Dashboard với dữ liệu demo thực thi qua pipeline thật (bao gồm 1 kịch bản giả mạo artifact để minh họa phát hiện SHA-256):
+
+```powershell
+python -m orchestrator.main dashboard --demo --host 127.0.0.1 --port 8765
+```
+
+Hoặc chạy nhanh bộ demo từ CLI:
+
+```powershell
+python -m orchestrator.main demo --include-tamper-demo
+```
+
+## Bảng lệnh CLI
+
+| Lệnh | Mô tả |
+| :--- | :--- |
+| `python -m orchestrator.main` | Mở menu tương tác nhiều dòng |
+| `config-check [--json]` | Kiểm tra hợp lệ `config/*.yaml` và JSON schemas |
+| `doctor [--json]` | Kiểm tra CLI và phiên bản các agent đã bật |
+| `run "<task>" [--route X \| --agent Y] [--parallel \| --sequential]` | Tạo và chạy workflow đa tác tử |
+| `status [workflow_id] [--limit N] [--show-task] [--json]` | Xem trạng thái workflow (mặc định ẩn nội dung task) |
+| `stats [--json]` | Tổng hợp KPI, độ trễ p50/p95, số lần retry và chi phí |
+| `verify [workflow_id] [--json]` | Xác minh toàn vẹn SHA-256 3 lớp (exit `1` nếu có `TAMPERED`/`INCOMPLETE`) |
+| `export <workflow_id> [--format markdown\|json] [--output file]` | Xuất báo cáo kiểm toán workflow |
+| `resume [workflow_id]` | Phục hồi workflow bị gián đoạn (tái sử dụng kết quả hợp lệ) |
+| `prune [--older-than-days N] [--apply]` | Xem trước hoặc dọn dữ liệu workflow cũ đã hoàn tất |
+| `demo [--output-dir dir] [--include-tamper-demo] [--json]` | Chạy suite demo cô lập bằng built-in mock adapter |
+| `dashboard [--host 127.0.0.1] [--port 8765] [--demo]` | Mở Web Dashboard read-only trên loopback |
+
+## Thêm agent và route
+
+Mở `config/agents.yaml` và khai báo ID, tên hiển thị cùng CLI (tham khảo [config/agents.example.yaml](config/agents.example.yaml)):
 
 ```yaml
 version: 1
@@ -34,119 +65,50 @@ settings:
   auto_merge: false
 ```
 
-Đổi `command` và `args` theo CLI bạn cài. Agent ID như `assistant` là tên nội bộ, dùng trong lệnh và route. Các phần tử trong `args` là danh sách đối số riêng biệt; chương trình không chạy chúng qua shell. Placeholder `{prompt}`, `{agent}` và `{project_root}` được thay bằng nội dung tương ứng. Nếu CLI đọc prompt từ stdin, bỏ `{prompt}` khỏi `args` và đặt `prompt_mode: stdin`; cách này cũng phù hợp hơn với prompt dài.
+- Các phần tử trong `args` là danh sách đối số riêng biệt; chương trình không chạy qua shell.
+- Hỗ trợ placeholder `{prompt}`, `{agent}` và `{project_root}`, hoặc `prompt_mode: stdin`.
+- Các adapter `codex`, `antigravity`, `ollama` vẫn sẵn sàng khi khai báo rõ trong YAML.
+- Route đa tác tử cấu hình tại `config/routing.yaml` (xem [config/routing.example.yaml](config/routing.example.yaml)).
 
-Có thể bắt đầu từ [config/agents.example.yaml](config/agents.example.yaml). Các adapter tích hợp sẵn `codex`, `antigravity`, `ollama` vẫn dùng được khi người dùng khai báo rõ `adapter` tương ứng; chúng không được bật mặc định.
+## Xác minh toàn vẹn SHA-256 3 lớp
 
-Ví dụ khai báo các adapter chuyên biệt này (chỉ thêm cái bạn dùng):
+Mỗi workflow khi hoàn tất được đóng dấu manifest SHA-256 trong `state/workflows/WF-*.json` và có thể kiểm tra lại bất cứ lúc nào bằng `verify`:
 
-```yaml
-agents:
-  my_codex:
-    name: Codex CLI
-    enabled: true
-    adapter: codex
-    command: codex
+1. **Lớp 1 — State Manifest:** Kiểm tra cấu trúc bắt buộc, khớp `workflow_id` và `manifest_sha256`.
+2. **Lớp 2 — Agent Results:** Kiểm tra từng file JSON kết quả agent theo JSON Schema, `task_id`, `agent` và SHA-256.
+3. **Lớp 3 — Final Report:** Kiểm tra file Markdown tổng hợp khác rỗng UTF-8 và SHA-256.
 
-  my_antigravity:
-    name: Antigravity CLI
-    enabled: true
-    adapter: antigravity
-    command: agy
+Workflow cũ chưa có seal trả về `LEGACY_VALID`; workflow bị chỉnh sửa trả về `TAMPERED` và exit code `1`.
 
-  my_local_model:
-    name: Local model
-    enabled: true
-    adapter: ollama
-    command: ollama
-    model: llama3.2
-```
+## An toàn và bảo mật
 
-Kiểm tra agent đã cài và cấu hình:
+- **Chặn rò rỉ ngữ cảnh:** `read_task_files` ràng buộc trong `PROJECT_ROOT`, chặn theo tên file và thư mục nhạy cảm (`.git`, `.aws`, `.ssh`, `secrets`, `.env`, `*.key`, ...), đồng thời quét các mẫu private key và token phổ biến (`sk-`, `ghp_`, `github_pat_`, `AKIA`, `AIza`, `xox*`, `Bearer`).
+- **Logging mặc định khử dữ liệu nhạy cảm:** `config/policies.yaml` giữ `include_prompt`, `include_raw_output`, `include_diagnostics`, `include_structured_result` ở mức `false`.
+- **Dashboard loopback read-only:** Chỉ bind `127.0.0.1` / `localhost` / `::1`, chỉ cho phép `GET`/`HEAD` (`405` cho phương thức ghi), gắn đầy đủ `CSP`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, không CDN và không `innerHTML`.
+- **Lưu trữ an toàn:** File lock chéo tiến trình (`msvcrt`/`fcntl`) và ghi nguyên tử bằng file tạm duy nhất PID+UUID.
 
-```powershell
-python -m orchestrator.main doctor
-```
+## Tài liệu kỹ thuật
 
-## Chạy agent
+- [docs/architecture.md](docs/architecture.md) — 5 sơ đồ Mermaid (kiến trúc, concurrency, crash recovery, security boundary, SHA-256 3 lớp).
+- [docs/performance-benchmark.md](docs/performance-benchmark.md) — Kết quả benchmark Python & k6 (`20 VUs × 20s`, tối ưu `validator` 14.2× và `0.00%` lỗi).
+- [docs/defense-runbook.md](docs/defense-runbook.md) — Kịch bản bảo vệ đồ án 10–12 phút kèm demo trực tiếp.
+- [docs/openapi.json](docs/openapi.json) — Đặc tả OpenAPI 3.1.0 của Dashboard API (đồng bộ qua `tests/test_openapi.py`).
 
-Chạy agent vừa khai báo:
+## Kiểm thử & CI
 
 ```powershell
-python -m orchestrator.main run "Phân tích cấu trúc dự án" --agent assistant
-```
-
-Nếu chỉ có một agent, có thể bỏ `--agent`. Mở menu nhập yêu cầu nhiều dòng bằng:
-
-```powershell
-python -m orchestrator.main
-```
-
-Adapter tổng quát yêu cầu CLI trả về một JSON object theo [schemas/agent_result.schema.json](schemas/agent_result.schema.json). Prompt hướng dẫn agent tạo đúng định dạng này, bao gồm `task_id` và `agent`. Điều này cho phép orchestrator kiểm tra, lưu kết quả và resume công việc nhất quán. CLI chỉ trả lời văn bản tự do cần được bọc bằng script nhỏ do người dùng cấu hình, hoặc dùng một trong các adapter chuyên biệt có sẵn.
-
-## Thêm agent và route
-
-Khai báo mỗi agent bằng ID riêng trong `config/agents.yaml`. Dùng [config/routing.example.yaml](config/routing.example.yaml) làm mẫu. Để phối hợp nhiều agent, thêm route vào `config/routing.yaml`:
-
-```yaml
-version: 1
-routing:
-  ask_and_review:
-    primary: assistant
-    reviewer: reviewer
-    require_review: true
-    execution: sequential
-
-execution:
-  mode: sequential
-  allow_parallel: true
-  max_agents_per_task: 4
-  max_retries: 1
-```
-
-Trong ví dụ, `reviewer` cũng phải được khai báo và bật trong `agents.yaml`. Agent review chạy sau và nhận kết quả trước đó. Dùng `execution: either` nếu muốn chọn tuần tự hoặc song song khi chạy lệnh. Chạy song song phù hợp với các agent trả lời độc lập; mỗi agent nhận cùng yêu cầu gốc.
-
-Chạy route hoặc nhiều agent:
-
-```powershell
-python -m orchestrator.main run "Đánh giá thiết kế này" --route ask_and_review
-python -m orchestrator.main run "So sánh hai phương án" --agent all --parallel
-```
-
-Các lần gọi lại tối đa được điều khiển bằng `max_retries` (số lần thêm sau lần đầu). Giới hạn agent cho mỗi workflow nằm tại `execution.max_agents_per_task`.
-
-## Báo cáo, trạng thái và phục hồi
-
-Khi chạy nhiều agent, nếu không chỉ định agent tổng hợp, ứng dụng ghép kết quả đã kiểm định thành báo cáo Markdown. Muốn một agent tạo báo cáo tổng hợp bằng AI, đặt ID đó trong `settings.synthesis_agent` ở `config/agents.yaml`.
-
-```powershell
-python -m orchestrator.main status
-python -m orchestrator.main status WF-202611120001 --show-task
-python -m orchestrator.main resume WF-202611120001
-```
-
-Trạng thái workflow nằm trong `state/workflows/`; kết quả agent và báo cáo ở `results/`; log ở `logs/`. Các thư mục này bị Git ignore. `status` ẩn task text mặc định. Dữ liệu vẫn lưu dạng văn bản cục bộ cho đến khi được dọn.
-
-Xem trước dữ liệu workflow cũ trước khi xóa:
-
-```powershell
-python -m orchestrator.main prune --older-than-days 30
-```
-
-Chỉ thêm `--apply` sau khi đã xem danh sách cần dọn.
-
-## Cấu hình và an toàn
-
-- `config/agents.yaml`: agent, command, đối số và agent tổng hợp tùy chọn.
-- `config/routing.yaml`: route, thứ tự, chế độ thực thi, retry và giới hạn agent.
-- `config/policies.yaml`: timeout, lọc tệp/ngữ cảnh và tùy chọn log.
-
-Khi prompt nhắc đường dẫn tệp trong workspace, orchestrator có thể đưa nội dung vào ngữ cảnh. Có giới hạn kích thước, lọc tên tệp nhạy cảm và quét heuristic một số mẫu secret phổ biến. Bộ lọc không thể nhận ra mọi định dạng bí mật. Đọc `config/policies.yaml` trước khi dùng với dữ liệu riêng tư.
-
-## Kiểm thử
-
-```powershell
+# Unit & integration tests (Python 3.10-3.12)
 python -m unittest discover -s tests -v
+
+# Headless Chrome E2E cho Web Dashboard
+node tests/e2e_dashboard.mjs
+
+# Docker build & test
+docker build -t personal-ai-team:local .
+docker run --rm personal-ai-team:local python -m unittest discover -s tests -v
 ```
 
-GitHub Actions chạy test trên Windows, macOS và Ubuntu với Python 3.10–3.12.
+GitHub Actions chạy **11 job**:
+- Ma trận `unittest` 9 tổ hợp: `ubuntu-latest`, `windows-latest`, `macos-latest` × Python `3.10`, `3.11`, `3.12`.
+- `dashboard-e2e`: kiểm thử trình duyệt Chromium headless thật trên `ubuntu-latest`.
+- `docker-build`: đóng gói Docker non-root và chạy toàn bộ test suite trong container.

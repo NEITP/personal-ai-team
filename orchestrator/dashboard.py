@@ -234,6 +234,12 @@ def create_dashboard_server(
             raw_path = unquote(parsed.path)
             query = parse_qs(parsed.query)
 
+            if raw_path == "/favicon.ico":
+                self.send_response(204)
+                self._send_security_headers(is_api=False)
+                self.end_headers()
+                return
+
             if raw_path in {"/", "/index.html"}:
                 return self._serve_static("index.html", head_only=head_only)
             if raw_path.startswith("/static/"):
@@ -362,7 +368,12 @@ def create_dashboard_server(
 
             return self._send_error_json(404, "Not found.", head_only=head_only)
 
-    return ThreadingHTTPServer((host, int(port)), DashboardHandler)
+    class DashboardHTTPServer(ThreadingHTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+        request_queue_size = 128
+
+    return DashboardHTTPServer((host, int(port)), DashboardHandler)
 
 
 def serve_dashboard(

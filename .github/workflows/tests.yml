@@ -19,3 +19,25 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install -r requirements.txt
       - run: python -m unittest discover -s tests -v
+
+  dashboard-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: python -m pip install -r requirements.txt
+      - run: npm install --no-save playwright-core
+      - run: npx playwright-core install chromium --with-deps
+      - run: node tests/e2e_dashboard.mjs
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t personal-ai-team:ci .
+      - run: docker run --rm personal-ai-team:ci python -m unittest discover -s tests -v
