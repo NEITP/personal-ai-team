@@ -56,7 +56,7 @@ class TestRecoveryManager(unittest.TestCase):
 
         self.assertEqual(
             path,
-            self.results_dir / "test.json",
+            (self.results_dir / "test.json").resolve(),
         )
 
     def test_resolve_project_file_outside_project(self):
