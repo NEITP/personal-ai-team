@@ -15,7 +15,7 @@ import uuid
 try:
     from .validator import validate_task, validate_result
     from . import task_manager, recovery_manager, agent_adapters, retention
-    from . import integrity, analytics, demo_runner
+    from . import integrity, analytics, demo_runner, dashboard
     from .configuration import load_configuration, agents_for_route, route_execution
 except ImportError:
     from validator import validate_task, validate_result
@@ -26,6 +26,7 @@ except ImportError:
     import integrity
     import analytics
     import demo_runner
+    import dashboard
     from configuration import load_configuration, agents_for_route, route_execution
 
 # ==========================================

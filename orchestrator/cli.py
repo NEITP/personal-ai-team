@@ -56,6 +56,16 @@ def build_cli_parser(configuration):
     )
     demo_parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
 
+    dashboard_parser = commands.add_parser(
+        "dashboard",
+        help="Start the local read-only Web Dashboard",
+    )
+    dashboard_parser.add_argument("--host", default="127.0.0.1", help="Loopback host (127.0.0.1, localhost, ::1)")
+    dashboard_parser.add_argument("--port", type=int, default=8765, help="Port number (0 for ephemeral)")
+    dashboard_parser.add_argument("--demo", action="store_true", help="Populate isolated demo workflows automatically")
+    dashboard_parser.add_argument("--state-dir", help="Optional state directory override")
+    dashboard_parser.add_argument("--results-dir", help="Optional results directory override")
+
     run_parser = commands.add_parser("run", help="Run a task workflow")
     run_parser.add_argument("task", nargs="+", help="Task prompt")
     run_mode = run_parser.add_mutually_exclusive_group()
@@ -394,6 +404,19 @@ def _run_cli_command(runtime, cli_args):
             if report.get("tampered_workflow_id"):
                 print(f"Tamper demo workflow: {report['tampered_workflow_id']}")
         return 0
+
+    if cli_args.command == "dashboard":
+        try:
+            return runtime.dashboard.serve_dashboard(
+                host=cli_args.host,
+                port=cli_args.port,
+                state_dir=cli_args.state_dir,
+                results_dir=cli_args.results_dir,
+                demo=cli_args.demo,
+            )
+        except ValueError as exc:
+            print(f"[DASHBOARD] {exc}")
+            return 2
 
     if cli_args.command == "status":
         if cli_args.as_json:

@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Personal AI Team — Orchestrator Dashboard</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">PA</div>
+        <div>
+          <h1>Personal AI Team</h1>
+          <p class="subtitle">Local Multi-Agent Orchestrator · Read-Only Telemetry</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="mode-pill" class="pill pill-info">Loading…</span>
+        <button id="btn-config" class="btn btn-secondary" type="button">Config &amp; Policies</button>
+        <a class="btn btn-secondary" href="/api/openapi.json" target="_blank" rel="noopener noreferrer">OpenAPI</a>
+        <button id="btn-refresh" class="btn btn-secondary" type="button">Refresh</button>
+        <button id="btn-theme" class="btn btn-ghost" type="button" aria-label="Toggle color theme">Light Mode</button>
+      </div>
+    </header>
+
+    <main class="main">
+      <section class="kpi-grid" aria-label="Key metrics">
+        <article class="kpi-card">
+          <span class="kpi-label">Total Workflows</span>
+          <strong id="kpi-total" class="kpi-value">—</strong>
+          <span id="kpi-modes" class="kpi-meta">—</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Success Rate</span>
+          <strong id="kpi-success" class="kpi-value">—</strong>
+          <span id="kpi-status-meta" class="kpi-meta">—</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Avg / p95 Duration</span>
+          <strong id="kpi-duration" class="kpi-value">—</strong>
+          <span id="kpi-p95" class="kpi-meta">—</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Total Cost (USD)</span>
+          <strong id="kpi-cost" class="kpi-value">—</strong>
+          <span id="kpi-tokens" class="kpi-meta">—</span>
+        </article>
+        <article id="kpi-integrity-card" class="kpi-card">
+          <span class="kpi-label">SHA-256 Integrity</span>
+          <strong id="kpi-verified" class="kpi-value">—</strong>
+          <span id="kpi-tamper" class="kpi-meta">—</span>
+        </article>
+      </section>
+
+      <section class="analytics-grid" aria-label="Telemetry charts">
+        <article class="panel">
+          <div class="panel-header">
+            <h2>Per-Agent Latency &amp; Reliability</h2>
+            <span class="muted">avg duration · success rate</span>
+          </div>
+          <div id="agent-chart" class="chart-area"></div>
+        </article>
+        <article class="panel">
+          <div class="panel-header">
+            <h2>Status Distribution</h2>
+            <span class="muted">workflow outcomes</span>
+          </div>
+          <div id="status-bar" class="status-bar-wrap"></div>
+          <div id="status-legend" class="legend-grid"></div>
+        </article>
+      </section>
+
+      <section id="config-drawer" class="panel config-drawer hidden" aria-label="Sanitized configuration">
+        <div class="panel-header">
+          <h2>Sanitized Configuration &amp; Security Policies</h2>
+          <button id="btn-close-config" class="btn btn-ghost btn-sm" type="button">Close</button>
+        </div>
+        <div id="config-content" class="config-grid"></div>
+      </section>
+
+      <section class="workspace">
+        <aside class="panel explorer" aria-label="Workflow explorer">
+          <div class="panel-header">
+            <h2>Workflows</h2>
+            <span id="workflow-count" class="muted">0 items</span>
+          </div>
+          <div class="filters">
+            <input id="search-input" class="input" type="search" placeholder="Search ID, task, status…" aria-label="Search workflows">
+            <div class="filter-row">
+              <div id="status-pills" class="pill-group" role="group" aria-label="Filter by status"></div>
+              <select id="mode-filter" class="select" aria-label="Filter by execution mode">
+                <option value="all">All modes</option>
+                <option value="sequential">Sequential</option>
+                <option value="parallel">Parallel</option>
+              </select>
+            </div>
+          </div>
+          <div id="workflow-list" class="workflow-list" role="listbox" aria-label="Stored workflows"></div>
+        </aside>
+
+        <section class="panel inspector" aria-label="Workflow inspector">
+          <div id="detail-empty" class="empty-state">
+            Select a workflow from the list to inspect its 3-layer SHA-256 verification, agent timeline, and final report.
+          </div>
+          <div id="detail-content" class="hidden">
+            <div class="detail-head">
+              <div>
+                <div class="detail-id-row">
+                  <h2 id="detail-id">WF-</h2>
+                  <span id="detail-status" class="badge">—</span>
+                  <span id="detail-integrity" class="badge">—</span>
+                </div>
+                <p id="detail-task" class="detail-task"></p>
+                <p id="detail-meta" class="muted small"></p>
+              </div>
+              <div class="detail-actions">
+                <button id="btn-reverify" class="btn btn-primary btn-sm" type="button">Re-verify SHA-256</button>
+              </div>
+            </div>
+
+            <div id="integrity-panel" class="subpanel">
+              <div class="subpanel-head">
+                <h3>3-Layer SHA-256 Integrity Check</h3>
+                <span id="verify-timestamp" class="muted small"></span>
+              </div>
+              <div id="integrity-layers" class="layers-grid"></div>
+            </div>
+
+            <div class="subpanel">
+              <div class="subpanel-head">
+                <h3>Agent Execution Timeline</h3>
+                <span id="synth-meta" class="muted small"></span>
+              </div>
+              <div id="agent-timeline" class="timeline"></div>
+            </div>
+
+            <div class="subpanel">
+              <div class="subpanel-head">
+                <h3>Final Synthesized Report</h3>
+                <div class="inline-actions">
+                  <button id="btn-copy-report" class="btn btn-secondary btn-sm" type="button">Copy</button>
+                  <button id="btn-download-report" class="btn btn-secondary btn-sm" type="button">Download .md</button>
+                </div>
+              </div>
+              <pre id="report-viewer" class="report-viewer"></pre>
+            </div>
+          </div>
+        </section>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>Bound strictly to loopback HTTP · Zero external CDN requests · Content-Security-Policy enforced</span>
+      <span id="server-info">—</span>
+    </footer>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
