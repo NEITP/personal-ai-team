@@ -13,6 +13,7 @@ COPY schemas ./schemas
 COPY agents ./agents
 COPY orchestrator ./orchestrator
 COPY tests ./tests
+COPY docs/openapi.json ./docs/openapi.json
 
 RUN useradd --create-home --uid 10001 orchestrator \
     && mkdir -p /app/state /app/results /app/logs \

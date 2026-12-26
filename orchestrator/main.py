@@ -302,11 +302,17 @@ END PROJECT FILE CONTEXT
 # TASK SPECIFICATION
 # ==========================================
 
-def build_task_spec(agent, prompt, loaded_files=None):
+_TASK_ID_LOCK = threading.Lock()
+_TASK_SEQ = 0
 
-    task_id = datetime.now().strftime(
-        "TASK-%Y%m%d%H%M%S%f"
-    )
+
+def build_task_spec(agent, prompt, loaded_files=None):
+    global _TASK_SEQ
+    with _TASK_ID_LOCK:
+        _TASK_SEQ = (_TASK_SEQ + 1) % 1000
+        seq = _TASK_SEQ
+
+    task_id = f"{datetime.now().strftime('TASK-%Y%m%d%H%M%S%f')}{seq:03d}"
 
     return {
         "schema_version": "1.0",

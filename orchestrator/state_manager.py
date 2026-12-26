@@ -150,9 +150,16 @@ def get_timestamp():
     return datetime.now().astimezone().isoformat()
 
 
+_WF_SEQ = 0
+
+
 def generate_workflow_id():
+    global _WF_SEQ
+    with _STATE_LOCK:
+        _WF_SEQ = (_WF_SEQ + 1) % 1000
+        seq = _WF_SEQ
     timestamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
-    return f"WF-{timestamp}"
+    return f"WF-{timestamp}{seq:03d}"
 
 
 WORKFLOW_ID_PATTERN = re.compile(r"^WF-[A-Za-z0-9_-]+$")

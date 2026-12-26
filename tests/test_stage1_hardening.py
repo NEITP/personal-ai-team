@@ -210,6 +210,15 @@ class TestStage1Hardening(unittest.TestCase):
         self.assertTrue(callable(state_manager.reload_configuration))
         self.assertTrue(callable(main.reload_configuration))
 
+    def test_generated_workflow_and_task_ids_are_unique_and_digits_only(self):
+        import re
+        wf_ids = [state_manager.generate_workflow_id() for _ in range(100)]
+        task_ids = [main.build_task_spec("alpha", "prompt")["task_id"] for _ in range(100)]
+        self.assertEqual(len(set(wf_ids)), 100)
+        self.assertEqual(len(set(task_ids)), 100)
+        self.assertTrue(all(re.fullmatch(r"WF-[0-9]{20,}", x) for x in wf_ids))
+        self.assertTrue(all(re.fullmatch(r"TASK-[0-9]{20,}", x) for x in task_ids))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
