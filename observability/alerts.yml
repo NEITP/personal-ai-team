@@ -1,0 +1,33 @@
+groups:
+  - name: personal-ai-team-golden-signals
+    rules:
+      - alert: PatDashboardHighErrorRate
+        expr: |
+          (rate(pat_http_errors_total[5m]) / clamp_min(rate(pat_http_requests_total[5m]), 0.001)) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+          service: personal-ai-team
+        annotations:
+          summary: "Personal AI Team dashboard HTTP error rate > 5%"
+          runbook: "docs/operations/incident-runbook.md"
+
+      - alert: PatTamperedWorkflowDetected
+        expr: pat_workflows_by_integrity{status="TAMPERED"} > 0
+        for: 1m
+        labels:
+          severity: warning
+          service: personal-ai-team
+        annotations:
+          summary: "SHA-256 tamper alert detected on stored workflow artifacts"
+          runbook: "docs/operations/incident-runbook.md"
+
+      - alert: PatDashboardDown
+        expr: up{job="personal-ai-team-dashboard"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: personal-ai-team
+        annotations:
+          summary: "Personal AI Team dashboard scrape target unreachable"
+          runbook: "docs/operations/incident-runbook.md"

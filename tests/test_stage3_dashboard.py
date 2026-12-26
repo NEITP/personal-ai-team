@@ -120,6 +120,12 @@ class TestStage3Dashboard(unittest.TestCase):
         self.assertEqual(spec["openapi"], "3.1.0")
         self.assertIn("/api/workflows/{workflow_id}/verify", spec["paths"])
 
+        st, hdrs, metrics_body = self._req("GET", "/metrics")
+        self.assertEqual(st, 200)
+        self.assertIn("text/plain", hdrs.get("content-type", ""))
+        self.assertIn("pat_workflows_total 4", metrics_body)
+        self.assertIn('pat_workflows_by_integrity{status="TAMPERED"} 1', metrics_body)
+
     def test_static_assets_have_no_unsafe_dom_sinks_or_cdns(self):
         static_dir = Path(__file__).resolve().parents[1] / "orchestrator" / "static"
         app_js = (static_dir / "app.js").read_text(encoding="utf-8")

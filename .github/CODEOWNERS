@@ -1,0 +1,13 @@
+# Default owner for all files
+* @NEITP
+
+# Security-sensitive paths require explicit review
+/.github/workflows/ @NEITP
+/infra/ @NEITP
+/Dockerfile @NEITP
+/.dockerignore @NEITP
+/SECURITY.md @NEITP
+/config/ @NEITP
+/schemas/ @NEITP
+/orchestrator/dashboard.py @NEITP
+/orchestrator/integrity.py @NEITP

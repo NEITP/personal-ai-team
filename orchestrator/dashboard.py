@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import sys
 from tempfile import TemporaryDirectory
+import threading
+import time
 from urllib.parse import parse_qs, unquote, urlparse
 
 try:
@@ -158,6 +160,48 @@ def create_dashboard_server(
     res_dir = Path(result_dir) if result_dir is not None else (proj_root / "results")
     static_root = STATIC_DIR.resolve()
     openapi_doc = build_openapi_spec()
+    started_at = time.monotonic()
+    metrics_lock = threading.Lock()
+    http_counters = {"requests": 0, "errors": 0}
+
+    def _render_prometheus_metrics():
+        stats = analytics.compute_analytics(
+            workflow_dir=wf_dir,
+            project_root=proj_root,
+            result_dir=res_dir,
+        )
+        with metrics_lock:
+            req_total = http_counters["requests"]
+            err_total = http_counters["errors"]
+        uptime_seconds = max(0.0, time.monotonic() - started_at)
+        lines = [
+            "# HELP pat_process_uptime_seconds Seconds since dashboard server started.",
+            "# TYPE pat_process_uptime_seconds gauge",
+            f"pat_process_uptime_seconds {uptime_seconds:.3f}",
+            "# HELP pat_http_requests_total Total HTTP requests handled by dashboard.",
+            "# TYPE pat_http_requests_total counter",
+            f"pat_http_requests_total {req_total}",
+            "# HELP pat_http_errors_total Total HTTP 4xx/5xx responses returned by dashboard.",
+            "# TYPE pat_http_errors_total counter",
+            f"pat_http_errors_total {err_total}",
+            "# HELP pat_workflows_total Total stored workflows.",
+            "# TYPE pat_workflows_total gauge",
+            f"pat_workflows_total {stats['total_workflows']}",
+            "# HELP pat_workflows_success_rate_pct Percentage of workflows with SUCCESS status.",
+            "# TYPE pat_workflows_success_rate_pct gauge",
+            f"pat_workflows_success_rate_pct {stats['success_rate_pct']:.2f}",
+            "# HELP pat_workflows_by_integrity Count of workflows grouped by 3-layer SHA-256 status.",
+            "# TYPE pat_workflows_by_integrity gauge",
+        ]
+        ig = stats.get("integrity", {})
+        for label, key in (
+            ("VERIFIED", "verified"),
+            ("LEGACY_VALID", "legacy_valid"),
+            ("TAMPERED", "tampered"),
+            ("INCOMPLETE", "incomplete"),
+        ):
+            lines.append(f'pat_workflows_by_integrity{{status="{label}"}} {ig.get(key, 0)}')
+        return "\n".join(lines) + "\n"
 
     class DashboardHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -174,6 +218,10 @@ def create_dashboard_server(
                 self.send_header("Cache-Control", "no-store")
 
         def _send_bytes(self, status_code, body, content_type, is_api=False, head_only=False):
+            with metrics_lock:
+                http_counters["requests"] += 1
+                if status_code >= 400:
+                    http_counters["errors"] += 1
             self.send_response(status_code)
             self._send_security_headers(is_api=is_api)
             self.send_header("Content-Type", content_type)
@@ -244,6 +292,16 @@ def create_dashboard_server(
                 return self._serve_static("index.html", head_only=head_only)
             if raw_path.startswith("/static/"):
                 return self._serve_static(raw_path[len("/static/"):], head_only=head_only)
+
+            if raw_path == "/metrics":
+                payload = _render_prometheus_metrics().encode("utf-8")
+                return self._send_bytes(
+                    200,
+                    payload,
+                    "text/plain; version=0.0.4; charset=utf-8",
+                    is_api=True,
+                    head_only=head_only,
+                )
 
             if raw_path == "/api/health":
                 wf_count = len(integrity.list_workflow_files(wf_dir))

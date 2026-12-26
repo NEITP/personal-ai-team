@@ -1,0 +1,11 @@
+title = "Personal AI Team Gitleaks Policy"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Synthetic dummy token strings used solely to unit-test secret redaction regexes"
+paths = [
+  '''^tests/test_stage1_hardening\.py$''',
+  '''^tests/test_phase_features\.py$''',
+]
