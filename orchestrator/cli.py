@@ -2,7 +2,9 @@
 
 import argparse
 import json
+from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 
 
 def build_cli_parser(configuration):
@@ -12,7 +14,47 @@ def build_cli_parser(configuration):
     )
     commands = parser.add_subparsers(dest="command")
 
-    commands.add_parser("doctor", help="Check configured agent CLIs and versions")
+    doctor_parser = commands.add_parser("doctor", help="Check configured agent CLIs and versions")
+    doctor_parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+
+    config_check_parser = commands.add_parser(
+        "config-check",
+        help="Validate YAML configs and JSON schemas",
+    )
+    config_check_parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+
+    stats_parser = commands.add_parser(
+        "stats",
+        help="Show workflow telemetry, latency percentiles, and costs",
+    )
+    stats_parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+
+    verify_parser = commands.add_parser(
+        "verify",
+        help="Verify 3-layer SHA-256 integrity of workflows and artifacts",
+    )
+    verify_parser.add_argument("workflow_id", nargs="?")
+    verify_parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+
+    export_parser = commands.add_parser(
+        "export",
+        help="Export a workflow audit report in Markdown or JSON",
+    )
+    export_parser.add_argument("workflow_id")
+    export_parser.add_argument("--format", dest="fmt", choices=("markdown", "json"), default="markdown")
+    export_parser.add_argument("--output", help="Write exported report to a file path")
+
+    demo_parser = commands.add_parser(
+        "demo",
+        help="Run an isolated zero-dependency demo workflow suite",
+    )
+    demo_parser.add_argument("--output-dir", help="Optional directory for demo state and artifacts")
+    demo_parser.add_argument(
+        "--include-tamper-demo",
+        action="store_true",
+        help="Include an intentionally tampered workflow to demonstrate SHA-256 detection",
+    )
+    demo_parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
 
     run_parser = commands.add_parser("run", help="Run a task workflow")
     run_parser.add_argument("task", nargs="+", help="Task prompt")
@@ -56,6 +98,7 @@ def build_cli_parser(configuration):
         "--show-task", action="store_true",
         help="Display stored task text (may contain sensitive data)",
     )
+    status_parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
 
     resume_parser = commands.add_parser(
         "resume",
@@ -169,11 +212,73 @@ def _select_agents(runtime, cli_args):
     raise ValueError("No agents are configured. Add one in config/agents.yaml first.")
 
 
+def _check_config(runtime):
+    errors = []
+    warnings = []
+    project_root = Path(getattr(runtime, "PROJECT_ROOT", Path(__file__).resolve().parents[1]))
+    try:
+        loaded = runtime.load_configuration()
+    except Exception as exc:
+        errors.append(f"Configuration error: {exc}")
+        return {"ok": False, "errors": errors, "warnings": warnings, "agents": 0, "routes": 0, "schemas": []}
+
+    if not loaded["agents"]:
+        warnings.append("No agents configured. Add one in config/agents.yaml.")
+    if not loaded["routes"]:
+        warnings.append("No routes configured in config/routing.yaml.")
+
+    schemas_checked = []
+    for schema_name in ("task_spec.schema.json", "agent_result.schema.json"):
+        schema_path = project_root / "schemas" / schema_name
+        if not schema_path.is_file():
+            errors.append(f"Missing schema file: schemas/{schema_name}")
+            schemas_checked.append({"schema": schema_name, "ok": False})
+            continue
+        try:
+            data = json.loads(schema_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or "$schema" not in data:
+                errors.append(f"Schema missing $schema field: schemas/{schema_name}")
+                schemas_checked.append({"schema": schema_name, "ok": False})
+            else:
+                schemas_checked.append({"schema": schema_name, "ok": True})
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"Invalid schema JSON in schemas/{schema_name}: {exc}")
+            schemas_checked.append({"schema": schema_name, "ok": False})
+
+    return {
+        "ok": not errors,
+        "errors": errors,
+        "warnings": warnings,
+        "agents": len(loaded["agents"]),
+        "routes": len(loaded["routes"]),
+        "max_agents": loaded["max_agents"],
+        "allow_parallel_execution": loaded["allow_parallel_execution"],
+        "schemas": schemas_checked,
+    }
+
+
 def _run_cli_command(runtime, cli_args):
+    if cli_args.command == "config-check":
+        report = _check_config(runtime)
+        if cli_args.as_json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            status = "OK" if report["ok"] else "FAILED"
+            print(f"[CONFIG-CHECK] {status} | agents={report['agents']} routes={report['routes']}")
+            for warning in report["warnings"]:
+                print(f"[WARN] {warning}")
+            for error in report["errors"]:
+                print(f"[ERROR] {error}")
+        return 0 if report["ok"] else 1
+
     if cli_args.command == "doctor":
         failed = False
+        results = []
         if not runtime.CONFIGURATION["agents"]:
-            print("[INFO] No agents configured. Add one in config/agents.yaml.")
+            if cli_args.as_json:
+                print(json.dumps({"ok": True, "agents": [], "message": "No agents configured. Add one in config/agents.yaml."}, indent=2))
+            else:
+                print("[INFO] No agents configured. Add one in config/agents.yaml.")
             return 0
         for agent, agent_config in runtime.CONFIGURATION["agents"].items():
             try:
@@ -182,13 +287,135 @@ def _run_cli_command(runtime, cli_args):
                         f"CLI '{agent_config.get('command', agent)}' not found on PATH."
                     )
                 version = runtime.agent_adapters.probe_version(agent, agent_config)
-                print(f"[OK] {agent}: {version}")
+                results.append({"agent": agent, "ok": True, "version": version, "error": None})
+                if not cli_args.as_json:
+                    print(f"[OK] {agent}: {version}")
             except runtime.agent_adapters.AgentAdapterError as exc:
-                print(f"[ERROR] {agent}: {exc}")
+                results.append({"agent": agent, "ok": False, "version": None, "error": str(exc)})
+                if not cli_args.as_json:
+                    print(f"[ERROR] {agent}: {exc}")
                 failed = True
+        if cli_args.as_json:
+            print(json.dumps({"ok": not failed, "agents": results}, ensure_ascii=False, indent=2))
         return 1 if failed else 0
 
+    if cli_args.command == "stats":
+        data = runtime.analytics.compute_analytics()
+        if cli_args.as_json:
+            print(json.dumps(data, ensure_ascii=False, indent=2))
+            return 0
+        print(f"Total workflows: {data['total_workflows']} | Success rate: {data['success_rate_pct']:.2f}%")
+        print(
+            f"Duration: avg {data['duration']['avg_seconds']:.2f}s | "
+            f"p50 {data['duration']['p50_seconds']:.2f}s | p95 {data['duration']['p95_seconds']:.2f}s"
+        )
+        print(f"Total cost: ${data['total_cost_usd']:.6f} | Tokens: {data['total_tokens']}")
+        ig = data["integrity"]
+        print(
+            f"Integrity: verified={ig['verified']} legacy={ig['legacy_valid']} "
+            f"tampered={ig['tampered']} incomplete={ig['incomplete']}"
+        )
+        if data["agents"]:
+            print("Agents:")
+            for agent_id, metrics in data["agents"].items():
+                avg_d = metrics["avg_duration_seconds"]
+                avg_text = f"{avg_d:.2f}s" if avg_d is not None else "-"
+                print(
+                    f"  {agent_id}: runs={metrics['runs']} ok={metrics['successes']} "
+                    f"fail={metrics['failures']} retries={metrics['retries']} "
+                    f"avg={avg_text} cost=${metrics['total_cost_usd']:.6f}"
+                )
+        return 0
+
+    if cli_args.command == "verify":
+        if cli_args.workflow_id:
+            result = runtime.integrity.verify_workflow(cli_args.workflow_id)
+            ok = result["status"] in {"VERIFIED", "LEGACY_VALID"}
+            if cli_args.as_json:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                print(f"Workflow: {result['workflow_id']} | Integrity: {result['status']}")
+                for layer_name, layer_data in result["layers"].items():
+                    print(f"  {layer_name}: {layer_data['status']}")
+                    for issue in layer_data.get("issues", []):
+                        print(f"    - {issue}")
+            return 0 if ok else 1
+        report = runtime.integrity.verify_all_workflows()
+        if cli_args.as_json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            c = report["counts"]
+            print(
+                f"Verified {report['total']} workflow(s): "
+                f"VERIFIED={c['VERIFIED']} LEGACY_VALID={c['LEGACY_VALID']} "
+                f"TAMPERED={c['TAMPERED']} INCOMPLETE={c['INCOMPLETE']}"
+            )
+            for item in report["workflows"]:
+                if item["status"] not in {"VERIFIED", "LEGACY_VALID"}:
+                    print(f"  [ALERT] {item['workflow_id']}: {item['status']}")
+        return 0 if report["ok"] else 1
+
+    if cli_args.command == "export":
+        try:
+            content = runtime.analytics.export_workflow(cli_args.workflow_id, fmt=cli_args.fmt)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"[EXPORT] Cannot export workflow: {exc}")
+            return 1
+        if cli_args.output:
+            target = Path(cli_args.output)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+            print(f"[EXPORT] Saved {cli_args.fmt} report to {target}")
+        else:
+            print(content, end="")
+        return 0
+
+    if cli_args.command == "demo":
+        if cli_args.output_dir:
+            report = runtime.demo_runner.run_demo_suite(
+                cli_args.output_dir,
+                include_tamper_demo=cli_args.include_tamper_demo,
+            )
+        else:
+            with TemporaryDirectory(prefix="pat-demo-") as temp_dir:
+                report = runtime.demo_runner.run_demo_suite(
+                    temp_dir,
+                    include_tamper_demo=cli_args.include_tamper_demo,
+                )
+        if cli_args.as_json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            c = report["verification"]["counts"]
+            print(f"Demo suite finished: {len(report['workflow_ids'])} workflow(s)")
+            print(
+                f"Integrity: VERIFIED={c['VERIFIED']} TAMPERED={c['TAMPERED']} "
+                f"INCOMPLETE={c['INCOMPLETE']}"
+            )
+            if report.get("tampered_workflow_id"):
+                print(f"Tamper demo workflow: {report['tampered_workflow_id']}")
+        return 0
+
     if cli_args.command == "status":
+        if cli_args.as_json:
+            try:
+                if cli_args.workflow_id:
+                    items = [runtime.task_manager.get_task(cli_args.workflow_id)]
+                else:
+                    if cli_args.limit < 1:
+                        print(json.dumps({"error": "--limit must be at least 1."}))
+                        return 1
+                    items = runtime.task_manager.get_all_tasks()[:cli_args.limit]
+            except (OSError, ValueError, json.JSONDecodeError) as exc:
+                print(json.dumps({"error": str(exc)}))
+                return 1
+            sanitized = []
+            for wf in items:
+                copy_wf = dict(wf)
+                if not cli_args.show_task:
+                    copy_wf["task"] = "[hidden; use --show-task to display]"
+                sanitized.append(copy_wf)
+            print(json.dumps({"workflows": sanitized}, ensure_ascii=False, indent=2))
+            return 0
         return 0 if show_workflow_status(
             runtime,
             cli_args.workflow_id,

@@ -15,6 +15,7 @@ import uuid
 try:
     from .validator import validate_task, validate_result
     from . import task_manager, recovery_manager, agent_adapters, retention
+    from . import integrity, analytics, demo_runner
     from .configuration import load_configuration, agents_for_route, route_execution
 except ImportError:
     from validator import validate_task, validate_result
@@ -22,6 +23,9 @@ except ImportError:
     import recovery_manager
     import agent_adapters
     import retention
+    import integrity
+    import analytics
+    import demo_runner
     from configuration import load_configuration, agents_for_route, route_execution
 
 # ==========================================
@@ -1488,6 +1492,15 @@ def _resume_workflow(workflow_id):
             final_report=final_report if final_report else None,
         )
 
+        try:
+            integrity.seal_workflow_integrity(
+                workflow_id,
+                project_root=PROJECT_ROOT,
+                result_dir=RESULT_DIR,
+            )
+        except Exception as exc:
+            print(f"[INTEGRITY] Could not seal workflow manifest: {exc}")
+
         if (
             not failed
             and len(selected_agents) >= 2
@@ -1831,7 +1844,7 @@ def _execute_workflow(prompt, selected_agents, parallel, workflow_id):
             final_report=final_report if final_report else None,
         )
 
-        # All selected agents succeeded, but synthesis failed.
+        # Wait to seal until after any PARTIAL status override is finalized.
         if (
             len(selected_agents) > 1
             and len(agent_results) == len(selected_agents)
@@ -1849,6 +1862,15 @@ def _execute_workflow(prompt, selected_agents, parallel, workflow_id):
                     ),
                 )
             )
+
+        try:
+            integrity.seal_workflow_integrity(
+                workflow_id,
+                project_root=PROJECT_ROOT,
+                result_dir=RESULT_DIR,
+            )
+        except Exception as exc:
+            print(f"[INTEGRITY] Could not seal workflow manifest: {exc}")
 
         print("\n" + "=" * 50)
         print("WORKFLOW FINISHED")
