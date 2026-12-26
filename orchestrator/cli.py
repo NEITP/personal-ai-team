@@ -270,7 +270,7 @@ def _run_interactive(runtime):
     print("PERSONAL AI TEAM - ORCHESTRATOR")
     print("=" * 50)
     print("\nSelect operation:")
-    print("\\nConfigured agents:")
+    print("\nConfigured agents:")
     if not runtime.AGENTS:
         print("  None yet. Add agents in config/agents.yaml, then restart.")
     for menu_key, selected in runtime.AGENTS.items():

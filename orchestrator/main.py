@@ -9,6 +9,8 @@ import json
 import sys
 import fnmatch
 import threading
+import os
+import uuid
 
 try:
     from .validator import validate_task, validate_result
@@ -55,12 +57,75 @@ BLOCKED_FILE_PATTERNS = tuple(
     pattern.lower()
     for pattern in CONFIGURATION["context"]["blocked_file_patterns"]
 )
+SENSITIVE_DIR_SEGMENTS = frozenset({
+    ".git", ".aws", ".ssh", ".gnupg", ".kube", "secrets", "secret",
+})
 _LOG_LOCK = threading.Lock()
 SENSITIVE_CONTENT_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
-    r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----",
+    r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----",
     r"\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password)\s*[:=]\s*['\"]?[^\s'\"]{8,}",
-    r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b",
+    r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[A-Za-z0-9-]{10,})\b",
+    r"\bBearer\s+[A-Za-z0-9._-]{20,}\b",
 ))
+
+
+def reload_configuration():
+    """Reload configuration and derived runtime limits cleanly."""
+    global CONFIGURATION, TIMEOUT_SECONDS, MAX_FILE_SIZE, MAX_TOTAL_CONTEXT
+    global AGENTS, BLOCKED_FILE_PATTERNS
+    CONFIGURATION = load_configuration()
+    TIMEOUT_SECONDS = CONFIGURATION["timeout_seconds"]
+    MAX_FILE_SIZE = CONFIGURATION["context"]["max_file_size_bytes"]
+    MAX_TOTAL_CONTEXT = CONFIGURATION["context"]["max_total_characters"]
+    AGENTS = {
+        str(index): [agent]
+        for index, agent in enumerate(CONFIGURATION["agents"], start=1)
+    }
+    BLOCKED_FILE_PATTERNS = tuple(
+        pattern.lower()
+        for pattern in CONFIGURATION["context"]["blocked_file_patterns"]
+    )
+    return CONFIGURATION
+
+
+def _write_text_atomic(target_path, content):
+    """Write UTF-8 text atomically using a unique same-directory temp file."""
+    target_path = Path(target_path)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = (
+        target_path.parent
+        / f".{target_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    )
+    try:
+        with temp_path.open("w", encoding="utf-8") as file:
+            file.write(content)
+        temp_path.replace(target_path)
+    except Exception:
+        try:
+            if temp_path.exists():
+                temp_path.unlink()
+        except OSError:
+            pass
+        raise
+    return target_path
+
+
+def _is_blocked_context_path(file_path, project_root):
+    """Return True when filename, path segment, or relative path matches secret blocks."""
+    try:
+        relative = file_path.relative_to(project_root)
+    except ValueError:
+        return True
+    rel_posix = relative.as_posix().lower()
+    segments = [part.lower() for part in relative.parts]
+    if any(seg in SENSITIVE_DIR_SEGMENTS for seg in segments[:-1]):
+        return True
+    candidates = [file_path.name.lower(), rel_posix, *segments]
+    return any(
+        fnmatch.fnmatch(candidate, pattern)
+        for pattern in BLOCKED_FILE_PATTERNS
+        for candidate in candidates
+    )
 
 
 # ==========================================
@@ -139,10 +204,7 @@ def read_task_files(prompt):
                 print(f"[FILE CONTEXT] NOT FOUND: {reference}")
                 continue
 
-            if any(
-                fnmatch.fnmatch(file_path.name.lower(), pattern)
-                for pattern in BLOCKED_FILE_PATTERNS
-            ):
+            if _is_blocked_context_path(file_path, project_root):
                 print(
                     f"[FILE CONTEXT] BLOCKED SENSITIVE FILE: "
                     f"{reference}"
@@ -373,30 +435,49 @@ IMPORTANT:
 
 
 def extract_json_object(output):
-    """Extract the first valid JSON object from agent output."""
+    """Extract the agent result JSON object, preferring schema-shaped dicts."""
 
     if not output or not output.strip():
         raise ValueError("Agent returned empty output.")
 
     decoder = json.JSONDecoder()
+    candidates = []
+    index = 0
+    length = len(output)
 
-    for index, character in enumerate(output):
-
-        if character != "{":
+    while index < length:
+        if output[index] != "{":
+            index += 1
             continue
-
         try:
-            data, _ = decoder.raw_decode(output[index:])
-
-            if isinstance(data, dict):
-                return data
-
+            data, end_offset = decoder.raw_decode(output[index:])
         except json.JSONDecodeError:
+            index += 1
             continue
+        if isinstance(data, dict):
+            candidates.append(data)
+        index += max(1, end_offset)
 
-    raise ValueError(
-        "No valid JSON object found in agent output."
-    )
+    if not candidates:
+        raise ValueError(
+            "No valid JSON object found in agent output."
+        )
+
+    for candidate in candidates:
+        if "schema_version" in candidate and (
+            "task_id" in candidate or "agent" in candidate
+        ):
+            valid, _ = validate_result(candidate)
+            if valid:
+                return candidate
+
+    for candidate in candidates:
+        if "schema_version" in candidate and (
+            "task_id" in candidate or "agent" in candidate
+        ):
+            return candidate
+
+    return candidates[0]
 
 
 def validate_agent_result(result, task, agent):
@@ -501,20 +582,12 @@ def save_structured_result(agent, task_id, structured_result):
     RESULT_DIR.mkdir(parents=True, exist_ok=True)
 
     result_file = RESULT_DIR / f"{task_id}_{agent}.json"
-    temp_file = result_file.with_suffix(".json.tmp")
-
-    with temp_file.open("w", encoding="utf-8") as file:
-
-        json.dump(
-            structured_result,
-            file,
-            ensure_ascii=False,
-            indent=2
-        )
-
-    temp_file.replace(result_file)
-
-    return result_file
+    payload = json.dumps(
+        structured_result,
+        ensure_ascii=False,
+        indent=2
+    )
+    return _write_text_atomic(result_file, payload)
 
 
 # ==========================================
@@ -976,9 +1049,7 @@ def _run_final_synthesizer(
             ])
         RESULT_DIR.mkdir(parents=True, exist_ok=True)
         report_file = RESULT_DIR / f"FINAL-WORKFLOW-{workflow_id}.md"
-        temp_file = report_file.with_suffix(".md.tmp")
-        temp_file.write_text("\n".join(sections).rstrip() + "\n", encoding="utf-8")
-        temp_file.replace(report_file)
+        _write_text_atomic(report_file, "\n".join(sections).rstrip() + "\n")
         task_manager.state_manager.set_final_report(workflow_id, report_file)
         return str(report_file.relative_to(PROJECT_ROOT))
 
@@ -1074,7 +1145,7 @@ Return Markdown only.
         if result.returncode != 0:
             print(
                 f"[SYNTHESIZER] "
-                f"Codex execution failed: {result.returncode}"
+                f"{synthesizer_id} execution failed: {result.returncode}"
             )
             return False
 
@@ -1092,13 +1163,7 @@ Return Markdown only.
             RESULT_DIR / f"FINAL-WORKFLOW-{workflow_id}.md"
         )
 
-        temp_file = report_file.with_suffix(".md.tmp")
-
-        with temp_file.open("w", encoding="utf-8") as file:
-            file.write(output.strip())
-            file.write("\n")
-
-        temp_file.replace(report_file)
+        _write_text_atomic(report_file, output.strip() + "\n")
 
         # ----------------------------------
         # Display report
@@ -1766,7 +1831,7 @@ def _execute_workflow(prompt, selected_agents, parallel, workflow_id):
             final_report=final_report if final_report else None,
         )
 
-        # Both agents succeeded, but synthesis failed.
+        # All selected agents succeeded, but synthesis failed.
         if (
             len(selected_agents) > 1
             and len(agent_results) == len(selected_agents)
@@ -1779,7 +1844,7 @@ def _execute_workflow(prompt, selected_agents, parallel, workflow_id):
                     workflow_id,
                     "PARTIAL",
                     error=(
-                        "Both agents succeeded, "
+                        "All selected agents succeeded, "
                         "but final synthesis failed."
                     ),
                 )
@@ -1792,9 +1857,10 @@ def _execute_workflow(prompt, selected_agents, parallel, workflow_id):
         print("Workflow ID:", workflow_id)
         print("Final status:", final_state["status"])
 
+        successful_count = sum(1 for item in agent_results if item)
         print(
             f"Successful agents: "
-            f"{len(agent_results)}/{len(selected_agents)}"
+            f"{successful_count}/{len(selected_agents)}"
         )
 
         if final_report:

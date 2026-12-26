@@ -155,11 +155,41 @@ def generate_workflow_id():
     return f"WF-{timestamp}"
 
 
-def get_workflow_path(workflow_id):
-    if not workflow_id.startswith("WF-"):
-        raise ValueError("Invalid workflow ID.")
+WORKFLOW_ID_PATTERN = re.compile(r"^WF-[A-Za-z0-9_-]+$")
 
-    if any(char in workflow_id for char in ("/", "\\", "..")):
+
+def reload_configuration():
+    """Reload max-agents policy from config without breaking monkeypatches."""
+    global MAX_AGENTS_PER_WORKFLOW
+    configuration = load_configuration()
+    MAX_AGENTS_PER_WORKFLOW = configuration["max_agents"]
+    return configuration
+
+
+def _write_text_atomic(target_path, content):
+    """Write UTF-8 text atomically using a unique same-directory temp file."""
+    target_path = Path(target_path)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = (
+        target_path.parent
+        / f".{target_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    )
+    try:
+        with temp_path.open("w", encoding="utf-8") as file:
+            file.write(content)
+        temp_path.replace(target_path)
+    except Exception:
+        try:
+            if temp_path.exists():
+                temp_path.unlink()
+        except OSError:
+            pass
+        raise
+    return target_path
+
+
+def get_workflow_path(workflow_id):
+    if not isinstance(workflow_id, str) or not WORKFLOW_ID_PATTERN.fullmatch(workflow_id):
         raise ValueError("Invalid workflow ID.")
 
     return WORKFLOW_DIR / f"{workflow_id}.json"
@@ -174,19 +204,12 @@ def save_workflow(workflow):
     workflow_id = workflow["workflow_id"]
     workflow_path = get_workflow_path(workflow_id)
 
-    temp_path = workflow_path.with_suffix(".json.tmp")
-
-    with temp_path.open("w", encoding="utf-8") as file:
-        json.dump(
-            workflow,
-            file,
-            ensure_ascii=False,
-            indent=2,
-        )
-
-    temp_path.replace(workflow_path)
-
-    return workflow_path
+    payload = json.dumps(
+        workflow,
+        ensure_ascii=False,
+        indent=2,
+    )
+    return _write_text_atomic(workflow_path, payload)
 
 
 # ==========================================
