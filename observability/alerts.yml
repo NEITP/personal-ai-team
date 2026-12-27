@@ -1,6 +1,17 @@
 groups:
   - name: personal-ai-team-golden-signals
     rules:
+      - alert: ErrorBudgetBurnFast
+        expr: |
+          (rate(pat_http_errors_total[5m]) / clamp_min(rate(pat_http_requests_total[5m]), 0.001)) > (14.4 * (1 - 0.999))
+        for: 2m
+        labels:
+          severity: critical
+          service: personal-ai-team
+        annotations:
+          summary: "Fast error budget burn (14.4x on 99.9% SLO)"
+          runbook: "docs/operations/incident-runbook.md"
+
       - alert: PatDashboardHighErrorRate
         expr: |
           (rate(pat_http_errors_total[5m]) / clamp_min(rate(pat_http_requests_total[5m]), 0.001)) > 0.05

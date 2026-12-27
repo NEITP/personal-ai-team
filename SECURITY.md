@@ -29,4 +29,4 @@ Include:
 
 ## Reference Standards
 
-This repository aligns its security baseline with **NIST SP 800-218 (SSDF v1.1)**, **OWASP ASVS v5.0.0**, **OWASP Top 10 CI/CD Security Risks**, **SLSA v1.0**, **ISO/IEC 5962:2021 (SPDX)**, and **ECMA-424 (CycloneDX)**.
+This repository aligns its security baseline with **NIST SP 800-218 (SSDF v1.1)**, **OWASP ASVS v5.0.0**, **OWASP Top 10 CI/CD Security Risks**, **SLSA v1.2** (Build L2 attestation via `actions/attest-build-provenance`), **ISO/IEC 5962:2026 (SPDX 3.0.1)**, and **ECMA-424 2nd edition (12/2025, CycloneDX)**.
